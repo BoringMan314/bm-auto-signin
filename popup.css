@@ -135,6 +135,10 @@ small {
   overflow: hidden;
 }
 
+.site-result[hidden] {
+  display: none;
+}
+
 .site-result-status,
 .site-result-separator {
   color: var(--muted);

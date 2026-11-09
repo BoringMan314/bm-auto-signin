@@ -220,7 +220,8 @@ async function handleMessage(message, sender) {
       };
     case "saveSettings":
       return saveSettings(message.payload || {}, {
-        incognito: isIncognitoMessage(message, sender)
+        incognito: isIncognitoMessage(message, sender),
+        catchUp: message.catchUp !== false
       });
     case "signNow": {
       const started = await startSignIn({
@@ -430,7 +431,7 @@ function resetSignJudgment(site) {
   };
 }
 
-async function saveSettings(payload, { incognito = false } = {}) {
+async function saveSettings(payload, { incognito = false, catchUp = true } = {}) {
   const signTime = normalizeTime(payload.signTime);
   const current = await getSettings({ incognito });
   const sites = mergeSites({ sites: current.sites });
@@ -458,6 +459,7 @@ async function saveSettings(payload, { incognito = false } = {}) {
   await scheduleAlarm();
   if (!enabled) await clearRetry(incognito);
   await syncLoginBadge();
+  if (catchUp) await maybeCatchUpProfile(incognito);
   return {
     ok: true,
     settings: await getSettings({ incognito }),

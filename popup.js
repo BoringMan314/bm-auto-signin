@@ -23,9 +23,6 @@ document.getElementById("extName").textContent = EXT_NAME;
 document.getElementById("save").addEventListener("click", () => saveSettings());
 document.getElementById("signNow").addEventListener("click", signNow);
 document.getElementById("signMakeup").addEventListener("click", signMakeup);
-SITE_ORDER.forEach((id) => {
-  document.getElementById(`enabled-${id}`).addEventListener("change", () => saveSettings({ silent: true }));
-});
 init();
 
 function t(key, substitutions) {
@@ -75,6 +72,12 @@ function render(reply) {
     const site = sites[id] || {};
     document.getElementById(`enabled-${id}`).checked = site.enabled === true;
     const resultEl = document.getElementById(`result-${id}`);
+    resultEl.hidden = site.enabled !== true;
+    if (!site.enabled) {
+      resultEl.replaceChildren();
+      resultEl.classList.remove("is-error");
+      return;
+    }
     renderLastResult(resultEl, site);
   });
 }
@@ -90,10 +93,11 @@ function collectPayload() {
   };
 }
 
-async function saveSettings({ silent = false } = {}) {
+async function saveSettings({ silent = false, skipCatchUp = false } = {}) {
   const reply = await chrome.runtime.sendMessage({
     type: "saveSettings",
     payload: collectPayload(),
+    catchUp: !skipCatchUp,
     ...(await popupContext())
   });
   if (!reply?.ok) {
@@ -110,7 +114,7 @@ async function signNow() {
   button.disabled = true;
   showToast(t("signingNow"));
   try {
-    await saveSettings();
+    await saveSettings({ skipCatchUp: true });
     const reply = await chrome.runtime.sendMessage({
       type: "signNow",
       ...(await popupContext())
@@ -133,7 +137,7 @@ async function signMakeup() {
   button.disabled = true;
   showToast(t("signingNow"));
   try {
-    await saveSettings({ silent: true });
+    await saveSettings({ silent: true, skipCatchUp: true });
     const reply = await chrome.runtime.sendMessage({
       type: "signMakeup",
       ...(await popupContext())
