@@ -1150,7 +1150,10 @@ function littleSkinSignAction(click = false) {
       document.querySelector('a[href$="/auth/login"], form[action*="/auth/login"]');
     return { status: login ? "login" : "pending" };
   }
-  if (geetestState() === "need") return { status: "captcha" };
+  const verificationState = geetestState();
+  if (verificationState === "need" || verificationState === "checking") {
+    return { status: "captcha" };
+  }
   const button = document.querySelector("#usage-box .card-footer button");
   if (!button) return { status: "pending" };
   const text = (button.textContent || "").replace(/\s+/g, "");
