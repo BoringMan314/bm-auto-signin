@@ -92,7 +92,7 @@
       return;
     }
 
-    if (/action=login/i.test(location.href) || !isLoggedIn()) {
+    if (isExplicitLoginPage() || (!isLoggedIn() && isLoggedOutChrome())) {
       await report("login", t("msgNeedLogin"));
       return;
     }
@@ -144,6 +144,14 @@
     return Boolean(
       document.querySelector("a.logb[href*='action=login']") ||
       document.querySelector(".topMenu a[href*='action=login']")
+    );
+  }
+
+  function isExplicitLoginPage() {
+    if (/action=login/i.test(location.href)) return true;
+    if (isLoggedIn()) return false;
+    return Boolean(
+      document.querySelector("a.logb[href*='action=login'], .topMenu a[href*='action=login'], #um a[href*='action=login']")
     );
   }
 
@@ -205,9 +213,11 @@
   function isCloudflare502() {
     if (!document.querySelector("#cf-wrapper")) return false;
     const titleMatches = /\b502:\s*Bad gateway\b/i.test(document.title || "");
-    const details = document.querySelector("#cf-error-details")?.innerText || "";
+    const details = document.querySelector("#cf-error-details, #cf-wrapper")?.innerText || "";
+    const pageText = document.body?.innerText || "";
     const detailsMatch = /Bad gateway/i.test(details) && /Error code\s*502/i.test(details);
-    return titleMatches || detailsMatch;
+    const pageMatch = /Bad gateway/i.test(pageText) && /Error code\s*502/i.test(pageText);
+    return titleMatches || detailsMatch || pageMatch;
   }
 
   function inspectCurrentStatus() {
@@ -217,7 +227,7 @@
     if (pageShowsAlreadySigned()) {
       return { ok: true, status: "already", message: t("msgAlready") };
     }
-    if (!isLoggedIn()) {
+    if (isExplicitLoginPage() || (!isLoggedIn() && isLoggedOutChrome())) {
       return { ok: true, status: "login", message: t("msgNeedLogin") };
     }
     const snapshot = inspectResult();
@@ -315,7 +325,7 @@
       return { status: "captcha", message: t("msgNeedCaptchaInTab") };
     }
     if (LOGIN_RE.test(text)) {
-      return { status: "login", message: t("msgLogin") };
+      return { status: "login", message: t("msgNeedLogin") };
     }
     return null;
   }

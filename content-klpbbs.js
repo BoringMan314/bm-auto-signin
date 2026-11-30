@@ -52,6 +52,10 @@
       await report("login", t("msgNeedLoginKlpbbs"));
       return;
     }
+    if (initial.status === "504") {
+      await report("504", t("msgKlpbbs504"));
+      return;
+    }
     if (initial.status === "already") {
       await report("already", t("msgAlready"));
       return;
@@ -81,6 +85,10 @@
   }
 
   async function inspect() {
+    const pageText = `${document.title}\n${document.body?.innerText || ""}`;
+    if (/\b504\b[\s\S]{0,100}(?:gateway\s+time[- ]?out|gateway\s+timeout)|(?:gateway\s+time[- ]?out|gateway\s+timeout)[\s\S]{0,100}\b504\b/i.test(pageText)) {
+      return { ok: true, status: "504" };
+    }
     const reply = await send({ type: "klpbbsInspect" });
     if (!reply?.status) return { ok: true, status: "pending" };
     if (reply.status === "login") return { ok: true, status: "login" };

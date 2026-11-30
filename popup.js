@@ -13,7 +13,8 @@ const RESULT_KEYS = {
   captcha: "resultCaptcha",
   login: "resultLogin",
   timeout: "resultTimeout",
-  error: "resultError"
+  error: "resultError",
+  "504": "result504"
 };
 
 document.documentElement.lang = chrome.i18n.getUILanguage() || "zh-TW";
@@ -180,7 +181,7 @@ function renderLastResult(element, settings) {
   const label = showUnsignedAfterSuccess
     ? t("resultSuccess")
     : isPending
-      ? t("resultNotSignedToday")
+      ? t("resultPending")
       : key
         ? t(key)
         : settings.lastResult;
@@ -193,7 +194,7 @@ function renderLastResult(element, settings) {
   status.className = "site-result-status";
   status.classList.toggle(
     "is-error",
-    (isPending && !previousSuccess) || ["captcha", "timeout", "error"].includes(settings.lastResult)
+    (isPending && !previousSuccess) || ["captcha", "timeout", "error", "504"].includes(settings.lastResult)
   );
   status.classList.toggle(
     "is-warning",
@@ -221,7 +222,7 @@ function renderLastResult(element, settings) {
   detailText.textContent = detail;
   detailText.classList.toggle(
     "is-error",
-    showUnsignedAfterSuccess || ["captcha", "timeout", "error"].includes(settings.lastResult)
+    showUnsignedAfterSuccess || ["captcha", "timeout", "error", "504"].includes(settings.lastResult)
   );
   detailText.classList.toggle("is-warning", settings.lastResult === "login");
   element.append(detailText);

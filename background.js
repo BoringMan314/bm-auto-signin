@@ -10,6 +10,10 @@ const TIMEOUT_ALARM = "apk-tw-signin-timeout";
 const CATCHUP_ALARM = "apk-tw-catchup-check";
 const CATCHUP_START_ALARM = "apk-tw-catchup-start";
 const CATCHUP_RETRY_ALARM = "apk-tw-catchup-retry";
+const GAMANIA_HANDSHAKE_ALARM = "apk-tw-gamania-handshake";
+const PENDING_GAMANIA_HANDSHAKE_KEY = "pendingGamaniaHandshake";
+const GAMANIA_HANDSHAKE_DELAY_MS = 1500;
+const SIGNIN_TAB_TITLE_MARKER = "\u2063\u200b\u2063\u200b\u2063";
 const CATCHUP_PERIOD_MIN = 20;
 const CATCHUP_START_DELAY_MS = 8000;
 const CATCHUP_WINDOW_WAIT_MS = 60000;
@@ -119,6 +123,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === GAMANIA_HANDSHAKE_ALARM) {
+    const stored = await chrome.storage.local.get(PENDING_GAMANIA_HANDSHAKE_KEY);
+    const pending = stored[PENDING_GAMANIA_HANDSHAKE_KEY];
+    if (!pending) return;
+    await chrome.storage.local.remove(PENDING_GAMANIA_HANDSHAKE_KEY);
+    await startSignIn({ ...pending, skipGamaniaHandshake: true });
+    return;
+  }
   if (alarm.name === RETRY_ALARM) {
     await startSignIn({ reason: "retry", incognito: false });
     return;
@@ -188,6 +200,12 @@ chrome.tabs.onCreated.addListener(async (tab) => {
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (info.status === "loading" || info.status === "complete" || info.url) {
     applyLoginBadgeToTab(tab).catch(() => {});
+  }
+  if (info.status === "complete" || info.title) {
+    const signState = await getSignStateForTab(tabId);
+    if (signState.active && !signState.finishing && signState.signTabId === tabId) {
+      await setSignInTabMarker(tabId, true);
+    }
   }
   const url = info.url || (info.status === "complete" ? tab.url : "");
   if (!url) return;
@@ -339,12 +357,9 @@ function readIncognitoFromStored(stored, normal) {
   if (!hasRaw && !hasLegacy) {
     const sites = {};
     for (const id of SITE_ORDER) {
-      sites[id] = {
-        ...emptySiteState(),
-        enabled: normal.sites[id].enabled === true
-      };
+      sites[id] = emptySiteState(isDefaultEnabled(id));
     }
-    return { signTime: normal.signTime, sites };
+    return { signTime: DEFAULT_TIME, sites };
   }
 
   const sites = mergeSites({ sites: (hasRaw ? raw.sites : legacy) || {} });
@@ -545,7 +560,7 @@ function retryCountKey(incognito) {
 }
 
 function isRetryableStatus(status) {
-  return status === "timeout" || status === "error";
+  return status === "timeout" || status === "error" || status === "504";
 }
 
 function isRetryableSite(site) {
@@ -575,7 +590,7 @@ async function writeRetryMessage(incognito, message) {
     const site = sites[id];
     sites[id] = {
       ...site,
-      lastResult: site.lastResult === "timeout" ? "timeout" : "error",
+      lastResult: ["timeout", "504"].includes(site.lastResult) ? site.lastResult : "error",
       lastResultAt: now,
       lastMessage: message
     };
@@ -607,7 +622,10 @@ async function scheduleRetry(errorMessage, incognito) {
   const count = Number(stored[key] || 0);
   if (count >= MAX_RETRIES) {
     await clearRetry(incognito);
-    await writeRetryMessage(incognito, t("retryGaveUp", [errorMessage]));
+    await writeRetryMessage(
+      incognito,
+      errorMessage ? t("retryGaveUp", [errorMessage]) : t("retryGaveUpNoError")
+    );
     return;
   }
   const next = count + 1;
@@ -615,7 +633,9 @@ async function scheduleRetry(errorMessage, incognito) {
   await chrome.alarms.create(retryAlarmName(incognito), { when: Date.now() + RETRY_MS });
   await writeRetryMessage(
     incognito,
-    t("retryScheduled", [errorMessage, String(next), String(MAX_RETRIES)])
+    errorMessage
+      ? t("retryScheduled", [errorMessage, String(next), String(MAX_RETRIES)])
+      : t("retryScheduledNoError", [String(next), String(MAX_RETRIES)])
   );
 }
 
@@ -623,8 +643,10 @@ async function maybeRetryAfterRun(state) {
   const incognito = Boolean(state.incognito);
   const retryable = (state.results || []).filter((item) => isRetryableStatus(item.status));
   if (retryable.length && (await hasRetryableSite(incognito))) {
-    const message =
-      retryable.map((item) => item.message).filter(Boolean).join("；") || t("msgFailed");
+    const message = retryable
+      .map((item) => item.message)
+      .filter((item) => item && item !== t("msgTimeoutKept"))
+      .join("；");
     await scheduleRetry(message, incognito);
     return;
   }
@@ -1279,7 +1301,8 @@ async function startSignIn({
   reason = "manual",
   force = false,
   incognito = false,
-  windowId = null
+  windowId = null,
+  skipGamaniaHandshake = false
 } = {}) {
   incognito = Boolean(incognito);
   if (signingLocks.has(incognito)) {
@@ -1310,6 +1333,19 @@ async function startSignIn({
       return false;
     }
 
+    // The requests extension activates its first form only after opening the
+    // full batch. Defer briefly so that batch finishes before sign-in opens.
+    if (!skipGamaniaHandshake && await hasActiveGamaniaRequestTab()) {
+      await chrome.storage.local.set({
+        [PENDING_GAMANIA_HANDSHAKE_KEY]: { reason, force, incognito, windowId }
+      });
+      await chrome.alarms.create(GAMANIA_HANDSHAKE_ALARM, {
+        when: Date.now() + GAMANIA_HANDSHAKE_DELAY_MS
+      });
+      await finishSigningLock(incognito);
+      return false;
+    }
+
     if (!windowId) {
       windowId = await getProfileWindowId(incognito);
       if (!windowId && reason !== "manual") {
@@ -1335,6 +1371,7 @@ async function startSignIn({
       });
       if (await tabExists(leftoverId)) {
         try {
+          await setSignInTabMarker(leftoverId, false);
           await chrome.tabs.remove(leftoverId);
         } catch (_) {
         }
@@ -1385,6 +1422,22 @@ async function startSignIn({
     if (reason === "manual") throw error;
     return false;
   }
+}
+
+async function hasActiveGamaniaRequestTab() {
+  const tabs = await chrome.tabs.query({ active: true });
+  return tabs.some((tab) => {
+    try {
+      const url = new URL(tab.url || "");
+      return (
+        (url.hostname === "games.crm.gamania.com" ||
+          url.hostname === "mstc.crm.gamania.com") &&
+        url.pathname.includes("/requests/new")
+      );
+    } catch (_) {
+      return false;
+    }
+  });
 }
 
 async function openNextSite(incognito = false) {
@@ -1449,6 +1502,26 @@ async function openNextSite(incognito = false) {
     when: Date.now() + SIGN_TIMEOUT_MS
   });
   await waitForTabComplete(tab.id, site.hostRe);
+  await setSignInTabMarker(tab.id, true);
+}
+
+async function setSignInTabMarker(tabId, enabled) {
+  if (!tabId) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (marker, shouldMark) => {
+        const title = document.title || "";
+        if (shouldMark && !title.startsWith(marker)) {
+          document.title = marker + title;
+        } else if (!shouldMark && title.startsWith(marker)) {
+          document.title = title.slice(marker.length);
+        }
+      },
+      args: [SIGNIN_TAB_TITLE_MARKER, Boolean(enabled)]
+    });
+  } catch (_) {
+  }
 }
 
 async function timeoutSignIn(incognito = false) {
@@ -1617,7 +1690,9 @@ async function onSignResult(payload, tabId) {
     await detachCurrentTab(state);
   } else if (status === "login") {
     await detachCurrentTab(state);
-    if (siteId === "eyny") {
+    if (siteId === "apktw") {
+      await navigateApkTwToLogin(tabId);
+    } else if (siteId === "eyny") {
       await navigateEynyToLogin(tabId);
     } else if (siteId === "klpbbs") {
       await navigateKlpbbsToLogin(tabId);
@@ -1677,6 +1752,16 @@ async function navigateEynyToLogin(tabId) {
   }
 }
 
+async function navigateApkTwToLogin(tabId) {
+  if (!tabId) return;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    const origin = new URL(tab.url || SITES.apktw.url).origin;
+    await navigateTabToUrl(tabId, `${origin}/member.php?mod=logging&action=login`);
+  } catch (_) {
+  }
+}
+
 async function navigateKlpbbsToLogin(tabId) {
   await navigateTabToUrl(
     tabId,
@@ -1713,6 +1798,7 @@ async function detachCurrentTab(state) {
     signTabId: null,
     clicked: true
   });
+  await setSignInTabMarker(state.signTabId, false);
 }
 
 async function closeManagedTabs(tabId) {
@@ -1720,6 +1806,7 @@ async function closeManagedTabs(tabId) {
   await setSignState({ ...state, active: false, signTabId: null, clicked: true });
   if (!tabId) return;
   try {
+    await setSignInTabMarker(tabId, false);
     await chrome.tabs.remove(tabId);
   } catch (_) {
   }
